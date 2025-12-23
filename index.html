@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Mounjaro Tracker</title>
+  <style>
+    body { font-family: -apple-system, system-ui, Arial; margin: 16px; line-height: 1.4; }
+    h1 { margin: 8px 0 12px; }
+    .card { border: 1px solid #ddd; border-radius: 12px; padding: 12px; margin: 12px 0; }
+    label { display:block; margin: 10px 0 6px; }
+    input, select, textarea, button {
+      width: 100%; padding: 10px; border-radius: 10px; border: 1px solid #ccc; font-size: 16px;
+      box-sizing: border-box;
+    }
+    button { cursor: pointer; font-weight: 600; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .small { color:#666; font-size: 13px; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { border-bottom: 1px solid #eee; padding: 8px; text-align: right; }
+    .pill { display:inline-block; padding: 4px 10px; border-radius: 999px; border: 1px solid #ccc; font-size: 13px; }
+    .danger { color: #b00020; }
+  </style>
+</head>
+<body>
+  <h1>Mounjaro Tracker</h1>
+  <div class="small">יום הזרקה: <span class="pill">ראשון</span> | מינון: <span class="pill">2.5 mg</span></div>
+
+  <div class="card">
+    <h2 style="margin:0 0 10px;">סטטוס</h2>
+    <div id="status"></div>
+    <div class="row" style="margin-top:10px;">
+      <button id="btnAddNow">רשום זריקה עכשיו</button>
+      <button id="btnICS">הוסף תזכורת ליומן (ICS)</button>
+    </div>
+    <div class="small" style="margin-top:8px;">
+      באייפון תזכורת אמינה ביותר דרך יומן. הכפתור יוצר קובץ להוספה.
+    </div>
+  </div>
+
+  <div class="card">
+    <h2 style="margin:0 0 10px;">רישום זריקה</h2>
+
+    <label>תאריך</label>
+    <input type="date" id="date" />
+
+    <label>שעה</label>
+    <input type="time" id="time" />
+
+    <div class="row">
+      <div>
+        <label>מקום הזרקה</label>
+        <select id="site">
+          <option value="בטן ימין">בטן ימין</option>
+          <option value="בטן שמאל">בטן שמאל</option>
+          <option value="ירך ימין">ירך ימין</option>
+          <option value="ירך שמאל">ירך שמאל</option>
+          <option value="זרוע">זרוע (עם עזרה)</option>
+        </select>
+      </div>
+      <div>
+        <label>עט חדש?</label>
+        <select id="newPen">
+          <option value="no">לא</option>
+          <option value="yes">כן - עט חדש</option>
+        </select>
+      </div>
+    </div>
+
+    <label>הערות (אופציונלי)</label>
+    <textarea id="notes" rows="3" placeholder="תופעות לוואי, סוכר, תחושה, וכו'"></textarea>
+
+    <button id="btnSave" style="margin-top:10px;">שמור רישום</button>
+    <div class="small danger" id="err" style="margin-top:8px;"></div>
+  </div>
+
+  <div class="card">
+    <h2 style="margin:0 0 10px;">היסטוריה</h2>
+    <div class="row" style="margin-bottom:10px;">
+      <button id="btnExport">יצוא JSON (גיבוי)</button>
+      <button id="btnReset">איפוס הכל</button>
+    </div>
+    <div id="history"></div>
+  </div>
+
+<script>
+  const LS_KEY = "mounjaro_tracker_v1";
+
+  function load() {
+    try {
+      return JSON.parse(localStorage.getItem(LS_KEY)) || { injections: [], pen: { dosesLeft: 4 } };
+    } catch {
+      return { injections: [], pen: { dosesLeft: 4 } };
+    }
+  }
+
+  function save(state) {
+    localStorage.setItem(LS_KEY, JSON.stringify(state));
+  }
+
+  function pad(n){ return String(n).padStart(2,"0"); }
+
+  function isoLocalDate(d) {
+    return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+  }
+
+  function isoLocalTime(d) {
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function startOfNextSunday(fromDate) {
+    // Sunday is 0 in JS
+    const d = new Date(fromDate);
+    const day = d.getDay();
+    const diff = (7 - day) % 7; // days until next Sunday including today
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate() + diff);
+  }
+
+  function nextInjectionDue(state) {
+    // Based on last injection date, next due is +7 days, otherwise next Sunday
+    if (state.injections.length === 0) {
+      return startOfNextSunday(new Date());
+    }
+    const last = new Date(state.injections[0].ts);
+    const next = new Date(last.getTime() + 7*24*60*60*1000);
+    return next;
+  }
+
+  function renderStatus() {
+    const state = load();
+    const next = nextInjectionDue(state);
+    const now = new Date();
+    const ms = next - now;
+    const days = Math.floor(ms / (24*60*60*1000));
+    const hours = Math.floor((ms % (24*60*60*1000)) / (60*60*1000));
+    const when = `${isoLocalDate(next)} ${isoLocalTime(next)}`;
+
+    const dosesLeft = state.pen?.dosesLeft ?? 4;
+    const warn = dosesLeft <= 1 ? `<span class="danger">נשארו ${dosesLeft} מנות בעט. תכנן עט חדש.</span>` : `נשארו ${dosesLeft} מנות בעט.`;
+
+    const countdown = ms > 0
+      ? `הזריקה הבאה צפויה ב-${when}. נשאר: ${days} ימים ו-${hours} שעות.`
+      : `<span class="danger">עבר הזמן לזריקה. היעד היה ${when}.</span>`;
+
+    document.getElementById("status").innerHTML = `
+      <div>${countdown}</div>
+      <div style="margin-top:6px;">${warn}</div>
+    `;
+  }
+
+  function renderHistory() {
+    const state = load();
+    const el = document.getElementById("history");
+    if (state.injections.length === 0) {
+      el.innerHTML = `<div class="small">אין רישומים עדיין.</div>`;
+      return;
+    }
+    let rows = state.injections.map((inj, idx) => {
+      return `<tr>
+        <td>${inj.date} ${inj.time}</td>
+        <td>${inj.site}</td>
+        <td>${inj.dose}</td>
+        <td>${inj.newPen === "yes" ? "כן" : "לא"}</td>
+        <td>${inj.notes ? inj.notes : ""}</td>
+        <td><button data-del="${idx}" style="width:auto;padding:6px 10px;">מחק</button></td>
+      </tr>`;
+    }).join("");
+
+    el.innerHTML = `
+      <table>
+        <thead>
+          <tr>
+            <th>תאריך</th><th>מקום</th><th>מינון</th><th>עט חדש</th><th>הערות</th><th></th>
+          </tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
+    `;
+
+    el.querySelectorAll("button[data-del]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const i = Number(btn.getAttribute("data-del"));
+        const st = load();
+        st.injections.splice(i, 1);
+        save(st);
+        renderAll();
+      });
+    });
+  }
+
+  function setDefaultForm() {
+    const d = new Date();
+    document.getElementById("date").value = isoLocalDate(d);
+    document.getElementById("time").value = isoLocalTime(d);
+    document.getElementById("site").value = "בטן ימין";
+    document.getElementById("newPen").value = "no";
+    document.getElementById("notes").value = "";
+    document.getElementById("err").textContent = "";
+  }
+
+  function addInjection({date, time, site, newPen, notes}) {
+    const state = load();
+
+    // manage pen doses
+    if (!state.pen) state.pen = { dosesLeft: 4 };
+    if (newPen === "yes") state.pen.dosesLeft = 4;
+
+    if (state.pen.dosesLeft <= 0) {
+      throw new Error("אין מנות בעט. סמן 'עט חדש' או עדכן עט חדש.");
+    }
+
+    state.pen.dosesLeft -= 1;
+
+    const ts = new Date(`${date}T${time}:00`).toISOString();
+    state.injections.unshift({
+      date, time, site, newPen, notes,
+      dose: "2.5 mg",
+      ts
+    });
+
+    save(state);
+  }
+
+  function download(filename, text) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([text], {type: "text/plain"}));
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  function icsForWeeklySunday(startDateLocal, startTimeLocal) {
+    // Create an ICS with weekly RRULE on Sunday at selected time, local timezone floating
+    // Use DTSTART as local "floating" time so iPhone interprets in current timezone
+    const dt = startDateLocal.replaceAll("-","") + "T" + startTimeLocal.replaceAll(":","") + "00";
+    const uid = "mounjaro-" + Math.random().toString(16).slice(2);
+    const now = new Date();
+    const stamp = now.getUTCFullYear().toString()
+      + pad(now.getUTCMonth()+1) + pad(now.getUTCDate())
+      + "T" + pad(now.getUTCHours()) + pad(now.getUTCMinutes()) + pad(now.getUTCSeconds()) + "Z";
+
+    return [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "PRODID:-//Mounjaro Tracker//HE",
+      "CALSCALE:GREGORIAN",
+      "BEGIN:VEVENT",
+      `UID:${uid}`,
+      `DTSTAMP:${stamp}`,
+      `DTSTART:${dt}`,
+      "RRULE:FREQ=WEEKLY;BYDAY=SU",
+      "SUMMARY:Mounjaro 2.5 mg - זריקה שבועית",
+      "DESCRIPTION:תזכורת לזריקה. מחט חדשה. החזקה 10 שניות.",
+      "END:VEVENT",
+      "END:VCALENDAR"
+    ].join("\r\n");
+  }
+
+  function renderAll() {
+    renderStatus();
+    renderHistory();
+  }
+
+  document.getElementById("btnSave").addEventListener("click", () => {
+    const date = document.getElementById("date").value;
+    const time = document.getElementById("time").value;
+    const site = document.getElementById("site").value;
+    const newPen = document.getElementById("newPen").value;
+    const notes = document.getElementById("notes").value.trim();
+
+    const errEl = document.getElementById("err");
+    errEl.textContent = "";
+
+    if (!date || !time) {
+      errEl.textContent = "נא לבחור תאריך ושעה.";
+      return;
+    }
+    try {
+      addInjection({date, time, site, newPen, notes});
+      setDefaultForm();
+      renderAll();
+    } catch (e) {
+      errEl.textContent = e.message || "שגיאה";
+    }
+  });
+
+  document.getElementById("btnAddNow").addEventListener("click", () => {
+    setDefaultForm();
+    window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
+  });
+
+  document.getElementById("btnExport").addEventListener("click", () => {
+    const state = load();
+    download("mounjaro-tracker-backup.json", JSON.stringify(state, null, 2));
+  });
+
+  document.getElementById("btnReset").addEventListener("click", () => {
+    localStorage.removeItem(LS_KEY);
+    setDefaultForm();
+    renderAll();
+  });
+
+  document.getElementById("btnICS").addEventListener("click", () => {
+    const st = load();
+    const next = nextInjectionDue(st);
+    // default time: 10:00 if no injections yet, otherwise keep next's time
+    const date = isoLocalDate(next);
+    const time = st.injections.length ? st.injections[0].time : "10:00";
+    const ics = icsForWeeklySunday(date, time);
+    download("mounjaro-weekly-sunday.ics", ics);
+  });
+
+  // init
+  setDefaultForm();
+  renderAll();
+  setInterval(renderStatus, 60 * 1000);
+</script>
+</body>
+</html>
